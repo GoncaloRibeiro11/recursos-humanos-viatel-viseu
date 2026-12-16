@@ -4762,17 +4762,19 @@ function assidPersonMatchesDay(person, dateStr){
     (!empresas.length || empresas.includes(normalizeFilterText(person.empresa))) &&
     (!cargas.length || cargas.includes(person.carga));
 }
-function assidPersonsInPeriod(dates){
+function assidPersonsInPeriod(dates, matchesDay = () => true){
   return reportPersons().filter(person => {
     // An undated exit cannot establish a historical employment period.
     if (person.ativo === false && !normalizeDateValue(person.saida)) return false;
     return dates.some(date => isPersonDateActive(person,date) &&
-      (!teamHistoryEnabled || RhTeams.belongsOnDate(person,date,teamHistoryRows,currentProfile,true)));
+      (!teamHistoryEnabled || RhTeams.belongsOnDate(person,date,teamHistoryRows,currentProfile,true)) &&
+      matchesDay(person,date) &&
+      (person.ativo !== false || (isWorkingDay(date) &&
+        (Object.hasOwn(STATUS_MAP,getRec(person.id,date)) || isOnVacation(person.id,date)))));
   });
 }
 function filteredAssidPersons(){
-  const dates = assidPeriodDates();
-  return assidPersonsInPeriod(dates).filter(person => dates.some(date => isPersonDateActive(person,date) && assidPersonMatchesDay(person,date)));
+  return assidPersonsInPeriod(assidPeriodDates(),assidPersonMatchesDay);
 }
 function assidRolesInPeriod(person){
   if (!teamHistoryEnabled) return ROLE_LABELS[person.role] || '';
