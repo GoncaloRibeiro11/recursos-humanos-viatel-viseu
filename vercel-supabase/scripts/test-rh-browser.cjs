@@ -9,6 +9,7 @@ const { teamChangeRpc,testTeamChanges } = require('./test-team-changes-browser.c
 const testCommissionModel=require('./test-commission-model.cjs');
 const testExitReason=require('./test-exit-reason.cjs');
 const testTelegramBrowser=require('./test-telegram-browser.cjs');
+const testAttendanceExits=require('./test-attendance-exits-browser.cjs');
 
 const root = path.resolve(__dirname,'../public');
 const headers = JSON.parse(fs.readFileSync(path.join(root,'../vercel.json'),'utf8')).headers[0].headers;
@@ -155,6 +156,7 @@ const server = http.createServer(async (req,res) => {
     assert.equal(database.rh_attendance_records.length,1105);
     assert.equal(database.rh_vacations.length,1);
     assert.equal(writes.every(query => query.table === 'rh_attendance_records'),true);
+    await testAttendanceExits(page, database, writes, teamFixture);
     await testVacationSync(page, database, writes);
     await testTeamHistory(page, database, writes, teamFixture);
     await testTeamChanges(page, database, writes, teamFixture);

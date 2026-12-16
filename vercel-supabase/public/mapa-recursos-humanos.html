@@ -1649,7 +1649,7 @@
 <div class="view active" id="viewRH">
   <div class="main">
     <div class="instructions">
-      Define aqui os dados de cada colaborador. Os colaboradores marcados como <strong>inativos</strong> deixam de aparecer nos mapas de Férias e Assiduidade (mas os seus dados ficam guardados).
+      Define aqui os dados de cada colaborador. Os colaboradores marcados como <strong>inativos</strong> mantêm os seus dados e a assiduidade até à data de saída.
       <br>Regista tamb&eacute;m a data de entrada; a data de sa&iacute;da aparece apenas quando o colaborador est&aacute; inativo.
     </div>
     <div class="stats-bar" id="rhStats"></div>
@@ -4762,10 +4762,17 @@ function assidPersonMatchesDay(person, dateStr){
     (!empresas.length || empresas.includes(normalizeFilterText(person.empresa))) &&
     (!cargas.length || cargas.includes(person.carga));
 }
+function assidPersonsInPeriod(dates){
+  return reportPersons().filter(person => {
+    // An undated exit cannot establish a historical employment period.
+    if (person.ativo === false && !normalizeDateValue(person.saida)) return false;
+    return dates.some(date => isPersonDateActive(person,date) &&
+      (!teamHistoryEnabled || RhTeams.belongsOnDate(person,date,teamHistoryRows,currentProfile,true)));
+  });
+}
 function filteredAssidPersons(){
   const dates = assidPeriodDates();
-  if (!teamHistoryEnabled) return activePersons().filter(person => assidPersonMatchesDay(person,dates[0] || todayIso()));
-  return vacationPersons().filter(person => dates.some(date => isWorkingDay(date) && isPersonDateActive(person,date) && assidPersonMatchesDay(person,date)));
+  return assidPersonsInPeriod(dates).filter(person => dates.some(date => isPersonDateActive(person,date) && assidPersonMatchesDay(person,date)));
 }
 function assidRolesInPeriod(person){
   if (!teamHistoryEnabled) return ROLE_LABELS[person.role] || '';
@@ -4779,17 +4786,17 @@ function assidRolesInPeriod(person){
 function renderAssidFilters(){
   const box = document.getElementById('assidFilters');
   if (!box) return;
-  const active = vacationPersons();
   const dates = assidPeriodDates();
-  const assignments = teamHistoryEnabled ? active.flatMap(person => dates.filter(date => RhTeams.belongsOnDate(person,date,teamHistoryRows,currentProfile,true)).map(date => RhTeams.assignmentAt(person,date,teamHistoryRows,true)).filter(Boolean)) : active;
+  const people = assidPersonsInPeriod(dates);
+  const assignments = teamHistoryEnabled ? people.flatMap(person => dates.filter(date => isPersonDateActive(person,date) && RhTeams.belongsOnDate(person,date,teamHistoryRows,currentProfile,true)).map(date => RhTeams.assignmentAt(person,date,teamHistoryRows,true)).filter(Boolean)) : people;
   const roles = [...new Set(assignments.map(p => p.role).filter(Boolean))]
     .sort((a,b) => (ROLE_LABELS[a] || a).localeCompare(ROLE_LABELS[b] || b));
   const chefeIds = [...new Set([...assignments.map(p => p.chefeId), ...assidFilterValues('chefe')].filter(Boolean))];
   const chefes = chefeIds.map(id => reportPerson(id) || { id, name:teamHistoryRows.find(row => row.chefe_id === id)?.chefe_name || id }).filter(Boolean)
     .sort((a,b) => a.name.localeCompare(b.name));
-  const empresas = [...new Set(active.map(p => (p.empresa || '').trim()).filter(Boolean))]
+  const empresas = [...new Set(people.map(p => (p.empresa || '').trim()).filter(Boolean))]
     .sort((a,b) => a.localeCompare(b));
-  const cargas = [...new Set(active.map(p => p.carga).filter(Boolean))]
+  const cargas = [...new Set(people.map(p => p.carga).filter(Boolean))]
     .sort((a,b) => (CARGA_LABELS[a] || a).localeCompare(CARGA_LABELS[b] || b));
   const selectedRoles = assidFilterValues('role');
   const selectedChefes = assidFilterValues('chefe');
