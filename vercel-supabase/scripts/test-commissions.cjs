@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {validateImport,buildHistory,annualData,vpTotal,personalHistory,reportOptions,paymentMetrics,aggregatePayments}=require('../public/commission-model.js');
+const {validateImport,buildHistory,annualData,vpTotal,personalHistory,reportOptions,paymentMetrics,aggregatePayments,exportHistory,teamExport,fileStem}=require('../public/commission-model.js');
 const row=()=>({period:'2026-11-01',owner_nif:'100000001',chief_nif:null,source_name:'Pessoa <teste>',total:20,payload:{period:'Novembro 2026',people:[{id:'p100000001',total:20,rubrics:[{label:'Comissão',amount:20}]}],records:[],productionVdd:[],productionChe:[],adjustments:[],checks:[]}});
 const data=()=>({version:1,identities:[{nif:'100000001',source_name:'Pessoa'}],rows:[row()]});
 test('public report template contains no embedded payment history or identifiers',()=>{
@@ -59,4 +59,57 @@ test('rubrics require finite numeric amounts before totals are compared',()=>{
  const overflow=data();overflow.rows[0].payload.people[0].rubrics=[{amount:Number.MAX_VALUE},{amount:Number.MAX_VALUE}];assert.throws(()=>validateImport(overflow),/total/);
  const valid=data();valid.rows[0].payload.people[0].rubrics=[{label:'Positivo',amount:25},{label:'Acerto',amount:-5},{label:'Zero',amount:0}];assert.equal(validateImport(valid),valid);
  const decimals=data();decimals.rows[0].payload.people[0].rubrics=[{amount:19.9},{amount:.1}];assert.equal(validateImport(decimals),decimals);
+});
+
+function exportFixture(){
+ const a=row();a.chief_nif='100000010';a.source_name='Pessoa escolhida';a.payload.people[0].name='Pessoa escolhida';
+ for(const field of ['records','productionVdd','productionChe','adjustments','checks'])a.payload[field]=[{owner:'p100000001',name:'Detalhe pessoal'}];
+ const chief=structuredClone(a);chief.owner_nif='100000010';chief.source_name='Chefe teste';chief.payload.people[0]={...chief.payload.people[0],id:'p100000010',name:'Chefe teste'};
+ for(const field of ['records','productionVdd','productionChe','adjustments','checks'])chief.payload[field]=[{owner:'p100000010',name:'Detalhe do CE'}];
+ const october=structuredClone(a);october.period='2026-10-01';october.payload.period='Outubro 2026';
+ const old=structuredClone(a);old.period='2025-12-01';old.payload.period='Dezembro 2025';
+ const moved=structuredClone(a);moved.period='2026-12-01';moved.payload.period='Dezembro 2026';moved.chief_nif='100000011';
+ const history=buildHistory([a,chief,october,old,moved],{kind:'team',key:'100000010',label:'Equipa Chefe teste'});
+ for(const year of Object.values(history.years))year.annual=annualData(year,'cached');
+ return history;
+}
+test('individual export contains only the chosen month, year and person, never a cached annual/team payload',()=>{
+ const h=exportFixture(),before=JSON.stringify(h),one=exportHistory(h,'2026','11','p100000001');
+ assert.deepEqual(Object.keys(one.years),['2026']);assert.deepEqual(Object.keys(one.years['2026'].months),['11']);
+ assert.equal(one.teamId,null);assert.equal(one.initialPeriod,'11');assert.equal(one.years['2026'].annual,undefined);
+ assert.equal(JSON.stringify(one).includes('p100000010'),false);assert.equal(JSON.stringify(one).includes('Detalhe do CE'),false);
+ assert.equal(one.years['2026'].months['11'].people[0].total,20);assert.equal(JSON.stringify(h),before);
+ const annual=exportHistory(h,'2026','all','p100000001');
+ assert.deepEqual(Object.keys(annual.years['2026'].months),['10','11']);assert.equal(annual.initialPeriod,'all');
+ assert.equal(annualData(annual.years['2026'],'2026').people[0].total,40);
+ assert.throws(()=>exportHistory(h,'2026','12'),/período/);assert.throws(()=>exportHistory(h,'2024','all'),/período/);
+});
+test('CE package contains a team summary, the own CE report and one isolated file per seller, respecting historical teams',()=>{
+ const h=exportFixture(),before=JSON.stringify(h),pack=teamExport(h,'2026','11');
+ assert.equal(pack.people,2);assert.equal(pack.hasChief,true);assert.equal(pack.reports.length,3);assert.match(pack.name,/2026-11\.zip$/);
+ assert.equal(pack.reports.filter(r=>r.path.startsWith('CE/')).length,1);assert.equal(pack.reports.filter(r=>r.path.startsWith('Vendedores/')).length,1);
+ for(const report of pack.reports){
+  assert.deepEqual(Object.keys(report.history.years),['2026']);assert.deepEqual(Object.keys(report.history.years['2026'].months),['11']);
+  if(report.history.personId){
+   const month=report.history.years['2026'].months['11'];assert.equal(month.people.length,1);
+   for(const field of ['records','productionVdd','productionChe','adjustments','checks'])assert.ok(month[field].every(r=>r.owner===report.history.personId));
+  }
+ }
+ const noChief=teamExport(h,'2026','10');assert.equal(noChief.hasChief,false);assert.equal(noChief.reports.length,2);assert.equal(noChief.reports.some(r=>r.path.startsWith('CE/')),false);
+ assert.equal(teamExport(h,'2026','all').reports[1].history.initialPeriod,'all');
+ assert.throws(()=>teamExport(personalHistory(h,'p100000001'),'2026','11'),/equipa/);
+ assert.equal(JSON.stringify(h),before);
+});
+test('ZIP filenames are safe and unique even for duplicate names; archive roundtrip keeps UTF-8 data and no outside files',async()=>{
+ const h=exportFixture(),duplicate=structuredClone(h.years['2026'].months['11'].people[0]);
+ duplicate.id='p100000002';h.years['2026'].months['11'].people.push(duplicate);
+ for(const p of h.years['2026'].months['11'].people)if(p.id!=='p100000010')p.name='../../João : <teste>';
+ assert.equal(fileStem('../../João : <teste>'),'Joao_teste');
+ const pack=teamExport(h,'2026','11');assert.equal(new Set(pack.reports.map(r=>r.path)).size,4);
+ const {archive}=await import('../src/commission-export.mjs'),{unzipSync,strFromU8}=require('fflate');
+ const encoded=archive(pack.reports,history=>JSON.stringify(history)),files=unzipSync(encoded);
+ assert.equal(encoded[0],0x50);assert.equal(encoded[1],0x4b);assert.equal(Object.keys(files).length,4);
+ for(const report of pack.reports){assert.deepEqual(JSON.parse(strFromU8(files[report.path])),JSON.parse(JSON.stringify(report.history)));assert.equal(report.path.includes('..'),false);}
+ assert.throws(()=>archive([{path:'../private.html',history:{}}],JSON.stringify),/filename/);
+ assert.throws(()=>archive([pack.reports[0],pack.reports[0]],JSON.stringify),/filename/);
 });

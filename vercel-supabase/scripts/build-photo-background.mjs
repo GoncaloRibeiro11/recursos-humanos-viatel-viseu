@@ -8,6 +8,11 @@ import { parse } from 'acorn';
 const require = createRequire(import.meta.url);
 await build({
   absWorkingDir:fileURLToPath(new URL('../',import.meta.url)),
+  entryPoints:['src/commission-export.mjs'],outfile:'public/commission-export.js',
+  bundle:true,minify:true,format:'iife',globalName:'CommissionExports',platform:'browser',target:['chrome100','safari16']
+});
+await build({
+  absWorkingDir:fileURLToPath(new URL('../',import.meta.url)),
   entryPoints:['src/commission-worker.mjs'],outfile:'public/commission-worker.js',
   bundle:true,minify:true,format:'iife',platform:'browser',target:['chrome100','safari16']
 });

@@ -25,13 +25,13 @@ function renderViewOptions(preferred){
 async function checked(query){const result=await query;if(result.error)throw result.error;return result.data;}
 async function allRows(make){const result=[];for(let offset=0;;){const page=await checked(make().range(offset,offset+99));result.push(...page);if(!page.length)return result;offset+=page.length;}}
 async function reportAssets(){
- if(!assetsPromise)assetsPromise=Promise.all(['commission-report.html','commission-model.js','commission-report.js'].map(async name=>{const response=await fetch(name,{cache:'no-store'});if(!response.ok)throw Error('Não foi possível carregar o modelo.');return response.text();})).catch(error=>{assetsPromise=null;throw error;});
+ if(!assetsPromise)assetsPromise=Promise.all(['commission-report.html','commission-model.js','commission-export.js','commission-report.js'].map(async name=>{const response=await fetch(name,{cache:'no-store'});if(!response.ok)throw Error('Não foi possível carregar o modelo.');return response.text();})).catch(error=>{assetsPromise=null;throw error;});
  return assetsPromise;
 }
 function reportDocument(assets,history){
  const doc=new DOMParser().parseFromString(assets[0],'text/html');
  doc.getElementById('report-data').textContent=JSON.stringify(history).replace(/</g,'\\u003c');
- const runtime=doc.querySelector('script[src="commission-report.js"]'),model=doc.createElement('script');model.textContent=assets[1];runtime.before(model);runtime.removeAttribute('src');runtime.textContent=assets[2];
+ ['commission-model.js','commission-export.js','commission-report.js'].forEach((name,index)=>{const script=doc.querySelector('script[src="'+name+'"]');script.removeAttribute('src');script.textContent=assets[index+1];});
  return '<!doctype html>'+doc.documentElement.outerHTML;
 }
 async function showReport(){

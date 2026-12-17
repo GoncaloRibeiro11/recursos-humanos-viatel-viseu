@@ -7,10 +7,10 @@
  const money=v=>Number.isFinite(v)?new Intl.NumberFormat('pt-PT',{style:'currency',currency:'EUR'}).format(Math.abs(v)<1e-8?0:v):'—';
  const sum=(xs,f)=>xs.reduce((s,x)=>s+f(x),0),norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
  const monthNames=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
- let activeYear=H.latestYear,Y=H.years[activeYear],period=Y.latest,D,selected=H.personId||'all',filtered=[],chartMetric='afterCB';
+ let activeYear=H.latestYear,Y=H.years[activeYear],period=Y.latest,D,selected=H.personId||'all',filtered=[],chartMetric='afterCB',exportBusy=false;
  function options(el,values,all){el.innerHTML=(all?'<option value="all">'+e(all)+'</option>':'')+values.map(([id,label])=>'<option value="'+e(id)+'">'+e(label)+'</option>').join('');}
  function initYear(){
-  Y=H.years[activeYear];Y.annual=CommissionModel.annualData(Y,activeYear);period=Y.latest;
+  Y=H.years[activeYear];Y.annual=CommissionModel.annualData(Y,activeYear);period=H.initialYear===activeYear&&(H.initialPeriod==='all'||Object.hasOwn(Y.months,H.initialPeriod))?H.initialPeriod:Y.latest;
   options($('period'),[['all','Acumulado '+activeYear],...Object.keys(Y.months).sort((a,b)=>a-b).map(k=>[k,Y.months[k].period])]);$('period').value=period;
   const people=new Map();for(const p of Y.annual.people)people.set(p.id,p.name);options($('person'),[...people],people.size>1?'Todas as pessoas':null);
   if(!people.has(selected))selected=people.size===1?[...people.keys()][0]:'all';$('person').value=selected;render();
@@ -62,7 +62,7 @@
   $('detailNote').textContent=H.notice||(D.partial?'Detalhe por cliente não disponível neste mapa.':'Valores do detalhe antes da retenção CB. A retenção é global no mapa e não foi repartida pelos clientes.');
   options($('service'),[...new Set(rs.map(r=>r.service))].sort().map(x=>[x,x]),'Todos os serviços');options($('origin'),[...new Set(rs.map(r=>r.origin))].sort().map(x=>[x,x]),'Todas as origens');
   const sources=period==='all'?Object.values(Y.months):[D];$('sourceInfo').innerHTML='<summary>Fontes e critérios de leitura</summary>'+sources.map(m=>'<p><b>'+e(m.period)+'</b>: '+e(m.sourcePay||'Mapa de pagamento')+' · '+e(m.sourceSheet||'')+(m.sourceDetail?'<br>Detalhe: '+e(m.sourceDetail):'<br>Sem detalhe disponível.')+'</p>').join('')+'<p>Após CB = total final do mapa menos a rubrica assinada de retenção de pagamento. Inclui as restantes rubricas, sem aplicar uma taxa CB fixa ou repartir retenções pelos clientes. As retenções mantêm o sinal da origem. Produção e acertos informativos não são somados novamente. A apresentação a duas casas decimais pode criar diferenças de arredondamento.</p>';
-  timeline();production();detailRender();
+  timeline();production();detailRender();exportControls();$('exportStatus').textContent='';
  }
  function detailRender(){
   const q=norm($('search').value),service=$('service').value,origin=$('origin').value,sign=$('sign').value;
@@ -75,6 +75,14 @@
   }).join('')||'<div class="empty">Não existem registos com estes filtros.</div>';
  }
  function download(text,type,name){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+ function exportDocument(history){const copy=pristine.cloneNode(true);copy.querySelector('#report-data').textContent=JSON.stringify(history).replace(/</g,'\\u003c');return '<!doctype html>'+copy.outerHTML;}
+ function exportControls(){
+  $('exportPerson').disabled=exportBusy||selected==='all'||!D.people.some(p=>p.id===selected);
+  $('exportPerson').title=selected==='all'?'Seleciona uma pessoa':D.period;
+  $('exportTeam').hidden=!H.teamId||!!H.personId;
+  $('exportTeam').disabled=exportBusy||!D.people.length;
+  $('exportTeam').title=H.displayName+' · '+D.period;
+ }
  options($('year'),Object.keys(H.years).sort().reverse().map(k=>[k,k]));$('year').value=activeYear;$('team').closest('.field').hidden=true;$('recipientLink').hidden=true;
  $('year').onchange=()=>{activeYear=$('year').value;initYear();};$('period').onchange=()=>{period=$('period').value;render();};$('person').onchange=()=>{selected=$('person').value;render();};
  $('timeline').onclick=ev=>{const b=ev.target.closest('[data-month]');if(b&&!b.disabled){period=b.dataset.month;$('period').value=period;render();}};
@@ -86,7 +94,25 @@
  $('navOverview').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});$('navDetail').onclick=()=>$('detail').scrollIntoView({behavior:'smooth'});$('print').onclick=()=>window.print();
  let openBefore=[];window.addEventListener('beforeprint',()=>{openBefore=[...document.querySelectorAll('.client')].map(x=>x.open);document.querySelectorAll('.client').forEach(x=>x.open=true);});window.addEventListener('afterprint',()=>document.querySelectorAll('.client').forEach((x,i)=>x.open=openBefore[i]));
  $('csv').onclick=()=>{const cell=v=>'"'+String(typeof v==='number'?String(v).replace('.',','):typeof v==='string'&&/^[=+@\-\t\r]/.test(v)?"'"+v:v??'').replace(/"/g,'""')+'"';const headers=['Mês','Destinatário','Cliente','NIF cliente','Vendedor','Serviço','OV','Origem','Estado','Créditos VP','Valor EUR antes da CB','Linha origem'];const lines=filtered.map(r=>[r.period,r.ownerName,r.client,r.nif,r.seller,r.service,r.sale,r.origin,r.status,r.credits,r.amount,r.line]);download('\ufeff'+[headers,...lines].map(row=>row.map(cell).join(';')).join('\r\n'),'text/csv;charset=utf-8','Detalhe_Comissoes_'+activeYear+'.csv');};
- const exportButton=document.createElement('button');exportButton.type='button';exportButton.className='btn primary';exportButton.textContent='Exportar pessoa selecionada · HTML';document.querySelector('.actions').append(exportButton);
- exportButton.onclick=()=>{if(selected==='all'){alert('Seleciona primeiro uma pessoa.');return;}const history=CommissionModel.personalHistory(H,selected),copy=pristine.cloneNode(true);copy.querySelector('#report-data').textContent=JSON.stringify(history).replace(/</g,'\\u003c');download('<!doctype html>'+copy.outerHTML,'text/html;charset=utf-8','Comissoes_'+selected.slice(1)+'.html');};
+ $('exportPerson').onclick=()=>{
+  if(exportBusy||selected==='all')return;
+  try{
+   const history=CommissionModel.exportHistory(H,activeYear,period,selected),label=CommissionModel.exportPeriodLabel(activeYear,period);
+   download(exportDocument(history),'text/html;charset=utf-8','Comissoes_'+CommissionModel.fileStem(history.displayName)+'_'+label+'.html');
+   $('exportStatus').textContent='Exportado: '+history.displayName+' · '+D.period;
+  }catch(error){$('exportStatus').textContent=error.message;}
+ };
+ $('exportTeam').onclick=async()=>{
+  if(exportBusy||!H.teamId||H.personId)return;
+  const year=activeYear,month=period;exportBusy=true;exportControls();$('exportStatus').textContent='A preparar os ficheiros da equipa…';
+  try{
+   await new Promise(resolve=>setTimeout(resolve,0));
+   const pack=CommissionModel.teamExport(H,year,month);
+   download(CommissionExports.archive(pack.reports,exportDocument),'application/zip',pack.name);
+   $('exportStatus').textContent='Equipa exportada: resumo e '+pack.people+' ficheiros individuais.'+(pack.hasChief?'':' Sem pagamento próprio do CE neste período.');
+  }catch(error){$('exportStatus').textContent='Não foi possível exportar: '+error.message;}
+  finally{exportBusy=false;exportControls();}
+ };
+ document.title='Comissões · '+H.displayName;CommissionExports.drawIcons();
  document.querySelector('.aside-bottom').textContent='Portal RH Viatel Viseu';initYear();$('interactive-shell').style.display='block';
 })();
