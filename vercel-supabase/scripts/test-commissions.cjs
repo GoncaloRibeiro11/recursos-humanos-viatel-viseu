@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {validateImport,buildHistory,annualData,vpTotal,personalHistory,reportOptions,paymentMetrics,aggregatePayments,exportHistory,teamExport,fileStem}=require('../public/commission-model.js');
+const {validateImport,buildHistory,annualData,annualPayments,vpTotal,personalHistory,reportOptions,paymentMetrics,aggregatePayments,exportHistory,teamExport,fileStem}=require('../public/commission-model.js');
 const row=()=>({period:'2026-11-01',owner_nif:'100000001',chief_nif:null,source_name:'Pessoa <teste>',total:20,payload:{period:'Novembro 2026',people:[{id:'p100000001',total:20,rubrics:[{label:'Comissão',amount:20}]}],records:[],productionVdd:[],productionChe:[],adjustments:[],checks:[]}});
 const data=()=>({version:1,identities:[{nif:'100000001',source_name:'Pessoa'}],rows:[row()]});
 test('public report template contains no embedded payment history or identifiers',()=>{
@@ -112,4 +112,31 @@ test('ZIP filenames are safe and unique even for duplicate names; archive roundt
  for(const report of pack.reports){assert.deepEqual(JSON.parse(strFromU8(files[report.path])),JSON.parse(JSON.stringify(report.history)));assert.equal(report.path.includes('..'),false);}
  assert.throws(()=>archive([{path:'../private.html',history:{}}],JSON.stringify),/filename/);
  assert.throws(()=>archive([pack.reports[0],pack.reports[0]],JSON.stringify),/filename/);
+});
+test('annual totals stay visible in monthly exports without leaking other people or old-year details',()=>{
+ const h=exportFixture(),one=exportHistory(h,'2026','11','p100000001');
+ assert.equal(annualPayments(h,'2026').afterCB,60);assert.equal(annualPayments(h,'2026','p100000001').afterCB,40);
+ assert.equal(annualPayments(one,'2026','p100000001').afterCB,40);assert.equal(one.years['2026'].months['11'].people[0].total,20);
+ assert.equal(annualPayments(one,'2026','p100000010'),null);assert.equal(annualPayments(one,'2025'),null);
+ assert.equal(JSON.stringify(one).includes('p100000010'),false);assert.equal(one.annualSummary.people.length,1);
+ assert.equal(annualPayments(exportHistory(one,'2026','11','p100000001'),'2026').afterCB,40);
+});
+test('coordination and partner management have distinct report groups derived from the latest source role, without duplicate identities',()=>{
+ const coord={...row(),source_name:'Coordenador teste',role:'Coordenador'},partner={...row(),owner_nif:'100000002',source_name:'Gestora teste',role:'GESTORA_DE_PARCEIROS'};
+ const old={...coord,period:'2025-11-01',role:'Vendedor'};
+ const options=reportOptions([old,partner,coord]);assert.equal(options.length,2);
+ assert.equal(options.find(o=>o.key===coord.owner_nif).group,'coordination');assert.equal(options.find(o=>o.key===partner.owner_nif).group,'partners');
+});
+test('Outlook drafts preserve UTF-8, recipients and exact attachments; draft headers never send or accept header injection',async()=>{
+ const {emailDraft,emailSubject}=await import('../src/commission-export.mjs'),{default:PostalMime}=await import('postal-mime');
+ const subject=emailSubject('Álvaro Pedro',new Date('2026-12-17T12:00:00Z'));assert.equal(subject,'Mapa de Pagamentos - Dezembro 2026 - Álvaro Pedro');
+ for(const attachment of [{name:'Comissoes_Pessoa_2026-11.html',type:'text/html',data:'<html>Comissões e retenção CB</html>'},{name:'Comissoes_Equipa_2026-11.zip',type:'application/zip',data:new Uint8Array([0x50,0x4b,0,255,1])}]){
+  const raw=emailDraft({from:'admin@example.test',to:'ce@example.test',subject,body:'Olá, segue o mapa de Novembro 2026.',attachment}),parsed=await PostalMime.parse(raw);
+  assert.equal(parsed.to[0].address,'ce@example.test');assert.equal(parsed.from.address,'admin@example.test');assert.equal(parsed.subject,subject);assert.match(parsed.text,/Olá/);
+  assert.equal(parsed.headers.find(h=>h.key==='x-unsent').value,'1');assert.equal(parsed.attachments.length,1);assert.equal(parsed.attachments[0].filename,attachment.name);
+  assert.deepEqual(Buffer.from(parsed.attachments[0].content),typeof attachment.data==='string'?Buffer.from(attachment.data):Buffer.from(attachment.data));
+  assert.ok(raw.split('\r\n').every(line=>line.length<998));
+ }
+ assert.throws(()=>emailDraft({from:'admin@example.test',to:'ce@example.test\r\nBcc: other@example.test',subject,attachment:{}}),/emails/);
+ assert.throws(()=>emailDraft({from:'admin@example.test',to:'ce@example.test',subject:'subject\r\nBcc: other@example.test',attachment:{}}),/Assunto/);
 });

@@ -20,6 +20,7 @@
     "fflate": "0.8.4",
     "image-size": "2.1.0",
     "lucide": "0.468.0",
+    "mimetext": "3.0.28",
     "onnxruntime-web": "1.21.0",
     "pdf-lib": "1.17.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
@@ -28,6 +29,7 @@
     "@electric-sql/pglite": "0.5.10",
     "acorn": "8.14.1",
     "esbuild": "0.25.5",
-    "playwright": "1.62.1"
+    "playwright": "1.62.1",
+    "postal-mime": "4.2.1"
   }
 }

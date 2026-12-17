@@ -2,12 +2,13 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const {unzipSync,strFromU8}=require('fflate');
+const testCommissionMail=require('./test-commission-mail-browser.cjs');
 
 module.exports=async function testCommissionExports(page,report,context,output){
  const readHistory=html=>page.evaluate(source=>JSON.parse(new DOMParser().parseFromString(source,'text/html').getElementById('report-data').textContent),html);
  const download=async selector=>{
   const pending=page.waitForEvent('download');await report.locator(selector).click();
-  const result=await pending;return {name:result.suggestedFilename(),bytes:fs.readFileSync(await result.path())};
+  const result=await pending;if(await report.locator('#mailDialog').isVisible())await report.locator('#mailCancel').click();return {name:result.suggestedFilename(),bytes:fs.readFileSync(await result.path())};
  };
  const checkSingle=async(html,id,months)=>{
   assert.equal(/<script[^>]+src=/.test(html),false);
@@ -24,6 +25,7 @@ module.exports=async function testCommissionExports(page,report,context,output){
  const originalViewport=page.viewportSize();
  await report.locator('#year').selectOption('2026');await report.locator('#period').selectOption('11');
  await report.locator('#person').selectOption('all');
+ assert.match(await report.locator('#annualTotal').innerText(),/60,00/);
  assert.equal(await report.locator('#exportPerson').isDisabled(),true);
  assert.equal(await report.locator('#exportTeam').isVisible(),true);
  assert.equal(await report.locator('#exportTeam svg').count(),1);
@@ -35,6 +37,7 @@ module.exports=async function testCommissionExports(page,report,context,output){
  }
  await page.setViewportSize(originalViewport);
  await report.locator('#person').selectOption('p100000001');
+ assert.match(await report.locator('#annualTotal').innerText(),/50,00/);
  const individual=await download('#exportPerson');
  assert.equal(individual.name,'Comissoes_Comercial_teste_2026-11.html');
  await checkSingle(individual.bytes.toString('utf8'),'p100000001',['11']);
@@ -52,6 +55,7 @@ module.exports=async function testCommissionExports(page,report,context,output){
  const offline=await context.newPage(),requests=[];
  await offline.route('**/*',route=>{requests.push(route.request().url());return route.abort();});
  await offline.setContent(sellerHtml);await offline.locator('#total').filter({hasText:'20,00'}).waitFor();
+ assert.match(await offline.locator('#annualTotal').innerText(),/50,00/);
  assert.equal(await offline.locator('#year option').count(),1);assert.equal(await offline.locator('#exportTeam').isVisible(),false);
  assert.equal(await offline.locator('#period').inputValue(),'11');
  await offline.emulateMedia({media:'print'});assert.equal(await offline.locator('#exportPerson').isVisible(),false);
@@ -79,5 +83,6 @@ module.exports=async function testCommissionExports(page,report,context,output){
  const chiefIndividual=await download('#exportPerson');
  await checkSingle(chiefIndividual.bytes.toString('utf8'),'p100000010',['11']);
  await report.locator('#person').selectOption('p100000001');
+ await testCommissionMail(page,report,context,output);
  console.log(JSON.stringify({teamZip:true,ownChiefFile:true,oneFilePerSeller:true,selectedMonthOnly:true,selectedYearOnly:true,annualExport:true,offlineReports:true,individualPrivacy:true,noInventedChiefPayment:true,mobile320:true}));
 };

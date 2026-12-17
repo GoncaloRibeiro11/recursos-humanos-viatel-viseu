@@ -6,10 +6,11 @@ import { runInNewContext } from 'node:vm';
 import { parse } from 'acorn';
 
 const require = createRequire(import.meta.url);
+// Keep MIME control characters escaped in the checked-in browser bundle.
 await build({
   absWorkingDir:fileURLToPath(new URL('../',import.meta.url)),
   entryPoints:['src/commission-export.mjs'],outfile:'public/commission-export.js',
-  bundle:true,minify:true,format:'iife',globalName:'CommissionExports',platform:'browser',target:['chrome100','safari16']
+  bundle:true,minify:true,format:'iife',globalName:'CommissionExports',platform:'browser',target:['chrome100','safari16'],supported:{'template-literal':false}
 });
 await build({
   absWorkingDir:fileURLToPath(new URL('../',import.meta.url)),

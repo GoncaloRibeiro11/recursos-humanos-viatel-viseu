@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let client,profile,metadata=[],pending,revision=0,passwordBusy=false,views=[],assetsPromise,loginBusy=false,syncUi,importRevision=0,searchTimer,importBusy=false;
+let client,profile,metadata=[],pending,revision=0,passwordBusy=false,views=[],assetsPromise,loginBusy=false,syncUi,importRevision=0,searchTimer,importBusy=false,reportGroup='all',mailKey='',mailFrom='',projectScope='';
 function status(text){$('status').textContent=text;}
 function clearImport(){importRevision++;pending=null;$('importReview').hidden=true;$('importSave').hidden=true;$('mapping').innerHTML='';$('importSummary').innerHTML='';$('importWarning').textContent='';}
 function closePasswordDialog(){
@@ -10,18 +10,39 @@ function closePasswordDialog(){
  $('passwordForm').reset();$('passwordStatus').textContent='';
 }
 function clear(){
- revision++;profile=null;metadata=[];pending=null;views=[];passwordBusy=false;
+ revision++;profile=null;metadata=[];pending=null;views=[];passwordBusy=false;reportGroup='all';mailKey='';mailFrom='';$('reportGroups').innerHTML='';
  clearTimeout(searchTimer);syncUi?.reset();clearImport();$('reportSearch').value='';
  $('passwordOpen').hidden=true;$('logout').hidden=true;closePasswordDialog();
  $('importSave').hidden=true;$('importFile').value='';$('mapping').innerHTML='';$('reportScope').innerHTML='';$('reportFrame').srcdoc='';$('reportFrame').hidden=true;$('app').hidden=true;$('admin').hidden=true;
 }
 function renderViewOptions(preferred){
  const normalize=v=>String(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase(),terms=normalize($('reportSearch').value.trim()).split(/\s+/).filter(Boolean);
- const filtered=views.filter(v=>terms.every(term=>normalize(v.label).includes(term)));
- $('reportScope').innerHTML=['team','person'].map(kind=>'<optgroup label="'+(kind==='team'?'Equipas':'Históricos pessoais')+'">'+filtered.filter(v=>v.kind===kind).map(v=>'<option value="'+esc(v.id)+'">'+esc(v.label)+'</option>').join('')+'</optgroup>').join('');
+ const filtered=views.filter(v=>(reportGroup==='all'||v.group===reportGroup)&&terms.every(term=>normalize(v.label).includes(term)));
+ $('reportScope').innerHTML=Object.entries(CommissionModel.reportGroups).map(([group,label])=>'<optgroup label="'+esc(label)+'">'+filtered.filter(v=>v.group===group).map(v=>'<option value="'+esc(v.id)+'">'+esc(v.label)+'</option>').join('')+'</optgroup>').join('');
  $('reportScope').value=(filtered.find(v=>v.id===preferred)||filtered[0])?.id||'';
  return filtered.length;
 }
+function renderReportGroups(){
+ $('reportGroups').innerHTML=[['all','Todos'],...Object.entries(CommissionModel.reportGroups)].filter(([key])=>key==='all'||views.some(v=>v.group===key)).map(([key,label])=>'<button type="button" data-report-group="'+key+'" aria-pressed="'+(reportGroup===key)+'">'+esc(label)+'</button>').join('');
+}
+$('reportGroups').onclick=event=>{
+ const button=event.target.closest('[data-report-group]');if(!button)return;
+ reportGroup=button.dataset.reportGroup;$('reportSearch').value='';renderReportGroups();renderViewOptions();showReport().catch(error=>status(error.message));
+};
+const validMail=value=>typeof value==='string'&&value.length<=254&&/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(value);
+window.addEventListener('message',event=>{
+ if(event.source!==$('reportFrame').contentWindow||event.origin!=='null'||!profile||!mailKey)return;
+ const msg=event.data;if(!msg||!['commission-mail-load','commission-mail-save'].includes(msg.type)||!/^p\d{9}$/.test(msg.id||''))return;
+ const nif=msg.id.slice(1),view=views.find(v=>v.id===$('reportScope').value);
+ if(!view||!(view.kind==='team'&&view.key===nif)&&!metadata.some(r=>r.owner_nif===nif&&(view.kind==='person'?r.owner_nif===view.key:r.chief_nif===view.key)))return;
+ let prefs={};try{const saved=JSON.parse(localStorage.getItem(mailKey)||'{}');if(saved&&typeof saved==='object'&&!Array.isArray(saved))prefs=saved;}catch{}
+ if(msg.type==='commission-mail-save'){
+  if(!validMail(msg.to)||!validMail(msg.from))return;
+  try{localStorage.setItem(mailKey,JSON.stringify({...prefs,from:msg.from,recipients:{...prefs.recipients,[nif]:msg.to}}));}catch{}
+  return;
+ }
+ event.source.postMessage({type:'commission-mail-settings',id:msg.id,from:validMail(prefs.from)?prefs.from:mailFrom,to:validMail(prefs.recipients?.[nif])?prefs.recipients[nif]:''},'*');
+});
 async function checked(query){const result=await query;if(result.error)throw result.error;return result.data;}
 async function allRows(make){const result=[];for(let offset=0;;){const page=await checked(make().range(offset,offset+99));result.push(...page);if(!page.length)return result;offset+=page.length;}}
 async function reportAssets(){
@@ -30,7 +51,7 @@ async function reportAssets(){
 }
 function reportDocument(assets,history){
  const doc=new DOMParser().parseFromString(assets[0],'text/html');
- doc.getElementById('report-data').textContent=JSON.stringify(history).replace(/</g,'\\u003c');
+ doc.getElementById('report-data').textContent=JSON.stringify({...history,portalOrigin:location.origin}).replace(/</g,'\\u003c');
  ['commission-model.js','commission-export.js','commission-report.js'].forEach((name,index)=>{const script=doc.querySelector('script[src="'+name+'"]');script.removeAttribute('src');script.textContent=assets[index+1];});
  return '<!doctype html>'+doc.documentElement.outerHTML;
 }
@@ -43,14 +64,15 @@ async function showReport(){
  const frame=$('reportFrame');frame.hidden=false;frame.getBoundingClientRect();frame.srcdoc=reportDocument(assets,history);status('');
 }
 async function load(){
- const previous=$('reportScope').value;clear();const ticket=revision;
+ const previous=$('reportScope').value,previousGroup=reportGroup;clear();reportGroup=previousGroup;const ticket=revision;
  const {data:{session}}=await client.auth.getSession();if(ticket!==revision)return;
  $('login').hidden=!!session;if(!session){status('Entre com o seu acesso RH.');return;}
  const next=await checked(client.from('user_profiles').select('role,person_id').eq('user_id',session.user.id).single());if(ticket!==revision)return;
- profile=next;$('passwordOpen').hidden=false;$('logout').hidden=false;$('admin').hidden=next.role!=='admin';
- metadata=await allRows(()=>client.from('rh_commissions').select('period,owner_nif,chief_nif,source_name,total').order('period',{ascending:false}).order('owner_nif'));if(ticket!==revision)return;
+ profile=next;mailKey='rh-commission-mail:v1:'+projectScope+':'+session.user.id;mailFrom=validMail(session.user.email)?session.user.email:'';$('passwordOpen').hidden=false;$('logout').hidden=false;$('admin').hidden=next.role!=='admin';
+ metadata=await allRows(()=>client.from('rh_commissions').select('period,owner_nif,chief_nif,source_name,total,role:payload->people->0->>role').order('period',{ascending:false}).order('owner_nif'));if(ticket!==revision)return;
  if(!metadata.length){status('Ainda não existem comissões disponíveis para este acesso.');return;}
  views=CommissionModel.reportOptions(metadata);
+ if(reportGroup!=='all'&&!views.some(v=>v.group===reportGroup))reportGroup='all';renderReportGroups();
  let ownNif=null;
  if(next.person_id){const identity=await allRows(()=>client.from('rh_commission_identities').select('nif,source_name').eq('person_id',next.person_id).order('nif'));if(ticket!==revision)return;ownNif=identity[0]?.nif;}
  const preferred=next.role==='vendedor'?'person:'+ownNif:next.role==='gestor'?'team:'+ownNif:previous;
@@ -149,4 +171,4 @@ async function commissionAliases(){
  return rows.filter(r=>r.owner_nif===r.chief_nif&&typeof r.team==='string');
 }
 syncUi=CommissionSync.mount({getProfile:()=>profile,getMetadata:()=>metadata,getAliases:commissionAliases,onStart:()=>{clearImport();$('importFile').value='';},prepareImport});
-(async()=>{try{const response=await fetch('/api/config',{cache:'no-store'});if(!response.ok)throw Error('Configuração indisponível.');const config=await response.json();client=window.supabase.createClient(config.supabaseUrl,config.supabaseAnonKey);client.auth.onAuthStateChange(event=>{if(event==='SIGNED_OUT'){clear();$('login').hidden=false;}});await load();}catch(error){clear();status('Não foi possível abrir as comissões: '+error.message);}})();
+(async()=>{try{const response=await fetch('/api/config',{cache:'no-store'});if(!response.ok)throw Error('Configuração indisponível.');const config=await response.json();projectScope=new URL(config.supabaseUrl).hostname;client=window.supabase.createClient(config.supabaseUrl,config.supabaseAnonKey);client.auth.onAuthStateChange(event=>{if(event==='SIGNED_OUT'){clear();$('login').hidden=false;}});await load();}catch(error){clear();status('Não foi possível abrir as comissões: '+error.message);}})();

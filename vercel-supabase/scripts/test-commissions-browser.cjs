@@ -22,13 +22,15 @@ const testCommissionExports=require('./test-commission-exports-browser.cjs');
   const retained=structuredClone(payment);Object.assign(retained,{owner_nif:'100000099',chief_nif:null,source_name:'Retido teste',total:0});retained.payload.people=[{id:'p100000099',name:'Retido teste',role:'Gestor Comercial',team:'Teste',total:0,rubrics:[{label:'Comissão',amount:1000},{label:'Retenção CB',amount:-150},{label:'Retenção Pagam',amount:-850}]}];retained.payload.records=[];
   const zero=structuredClone(retained);zero.period='2026-10-01';zero.payload.period='Outubro 2026';zero.payload.people[0].rubrics=[];
   const negative=structuredClone(retained);negative.owner_nif='100000098';negative.source_name='Negativo teste';negative.total=-50;negative.payload.people[0]={...negative.payload.people[0],id:'p100000098',name:'Negativo teste',total:-50,rubrics:[{label:'Acerto',amount:-50}]};
-  for(const item of [retained,zero,negative])await t.query('insert into rh_commissions values($1,$2,$3,$4,$5,$6)',Object.values(item));
+  const coord=structuredClone(retained);Object.assign(coord,{owner_nif:'100000097',source_name:'Coordenador teste',total:90});coord.payload.people=[{id:'p100000097',name:'Coordenador teste',role:'Coordenador',team:'Coordenação',total:90,rubrics:[{label:'Comissão',amount:90}]}];
+  const partner=structuredClone(coord);Object.assign(partner,{owner_nif:'100000096',source_name:'Gestora Parceiros teste',total:70});partner.payload.people=[{id:'p100000096',name:'Gestora Parceiros teste',role:'Gestor de Parceiros',team:'Parceiros',total:70,rubrics:[{label:'Comissão',amount:70}]}];
+  for(const item of [retained,zero,negative,coord,partner])await t.query('insert into rh_commissions values($1,$2,$3,$4,$5,$6)',Object.values(item));
   const before=JSON.stringify(await t.query('select * from rh_commissions'));
   const users={seller,empty,admin:t.users.admin,chief:t.users.ce1},root=path.resolve(__dirname,'../public');
   const sdk=`window.supabase={createClient(){
    let user=new URL(location.href).searchParams.get('as') || 'seller',listener;const ids=${JSON.stringify(users)};
    const post=async(path,body)=>{const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user,...body})});return response.json();};
-   return {auth:{getSession:async()=>({data:{session:user?{user:{id:ids[user]}}:null}}),onAuthStateChange:fn=>{listener=fn;},signOut:async()=>{user=null;listener?.('SIGNED_OUT');return {};},updateUser:args=>post('/__password',{...args,fail:window.failPassword===true}),signInWithPassword:async()=>{user='seller';return {data:{user:{id:ids.seller}}};}},from(table){
+   return {auth:{getSession:async()=>({data:{session:user?{user:{id:ids[user],email:user+'@example.test'}}:null}}),onAuthStateChange:fn=>{listener=fn;},signOut:async()=>{user=null;listener?.('SIGNED_OUT');return {};},updateUser:args=>post('/__password',{...args,fail:window.failPassword===true}),signInWithPassword:async()=>{user='seller';return {data:{user:{id:ids.seller}}};}},from(table){
     const q={table,eq:[],order:[]};const run=()=>post('/__db',q);const chain={select(columns){q.columns=columns;return chain;},eq(key,value){q.eq.push([key,value]);return chain;},order(key,options){q.order.push([key,options?.ascending===false?'desc':'asc']);return chain;},range(from,to){q.from=from;q.to=to;return run();},single(){q.single=true;return run();},upsert(data){q.write=data;return run();}};return chain;
    }};
   }};`;
@@ -53,7 +55,7 @@ const testCommissionExports=require('./test-commission-exports-browser.cjs');
       await t.run(users[q.user],()=>t.db.query(sql,values));
       return res.end(JSON.stringify({data:[]}));
      }
-     const expression={"team:payload->people->0->>team":"payload->'people'->0->>'team' as team"};
+     const expression={"team:payload->people->0->>team":"payload->'people'->0->>'team' as team","role:payload->people->0->>role":"payload->'people'->0->>'role' as role"};
      const columns=q.columns==='*'?tables[q.table]:q.columns.split(',');for(const col of columns)assert.ok(tables[q.table].includes(col)||(q.table==='rh_commissions'&&expression[col]));
      const params=[],where=q.eq.map(([key,value])=>{assert.ok(tables[q.table].includes(key));params.push(value);return key+'=$'+params.length;});
      const order=q.order.map(([key,direction])=>{assert.ok(tables[q.table].includes(key));assert.ok(['asc','desc'].includes(direction));return key+' '+direction;});
@@ -79,6 +81,7 @@ const testCommissionExports=require('./test-commission-exports-browser.cjs');
   await report.locator('#sign').selectOption('negative');assert.equal(await report.locator('.client').count(),0);await report.locator('#reset').click();await report.locator('#search').fill('TV');assert.match(await report.locator('#filteredTotal').innerText(),/15,00/);await report.locator('#reset').click();
   const csvDownload=page.waitForEvent('download');await report.locator('#csv').click();const csv=await csvDownload;assert.match(fs.readFileSync(await csv.path(),'utf8'),/OV-1/);
   const htmlDownload=page.waitForEvent('download');await report.getByRole('button',{name:'Exportar pessoa selecionada · HTML',exact:true}).click();const html=fs.readFileSync(await(await htmlDownload).path(),'utf8');assert.ok(!html.includes('Chefe teste'));assert.ok(!/<script[^>]+src=/.test(html));
+  await report.locator('#mailCancel').click();
   const offline=await context.newPage();await offline.setContent(html);await offline.locator('#total').filter({hasText:'20,00'}).waitFor();await offline.close();
   const screenshots=path.resolve(__dirname,'../../../../recovery/commissions-tests');fs.mkdirSync(screenshots,{recursive:true});
   for(const width of [1440,390,320]){await page.setViewportSize({width,height:1000});assert.equal(await report.locator('body').evaluate(el=>el.scrollWidth<=innerWidth+1),true);await page.screenshot({path:path.join(screenshots,'historico-'+width+'.png')});}
@@ -96,15 +99,21 @@ const testCommissionExports=require('./test-commission-exports-browser.cjs');
   await page.getByText('Password alterada.',{exact:true}).waitFor();assert.equal(updates.length,2);assert.equal(await page.locator('#newPassword').inputValue(),'');assert.equal(await page.locator('#confirmPassword').inputValue(),'');assert.match(await page.frameLocator('#reportFrame').locator('#total').innerText(),/20,00/);
   await page.getByRole('button',{name:'Fechar',exact:true}).click();await page.getByRole('button',{name:'Terminar sessão',exact:true}).click();assert.equal(await page.locator('#passwordOpen').isVisible(),false);assert.equal(await page.locator('#reportFrame').getAttribute('srcdoc'),'');
   const emptyPage=await context.newPage();await emptyPage.goto(origin+'/comissoes.html?as=empty');await emptyPage.getByText('Ainda não existem comissões disponíveis para este acesso.',{exact:true}).waitFor();await emptyPage.getByRole('button',{name:'Alterar password',exact:true}).click();await emptyPage.locator('#passwordDialog').waitFor();await emptyPage.getByRole('button',{name:'Fechar',exact:true}).click();
-  const chiefPage=await context.newPage();await chiefPage.goto(origin+'/comissoes.html?as=chief');await chiefPage.frameLocator('#reportFrame').locator('#total').filter({hasText:'30,00'}).waitFor();assert.equal(await chiefPage.locator('#reportScope').inputValue(),'team:100000010');assert.equal(await chiefPage.locator('#admin').isVisible(),false);
+  const chiefPage=await context.newPage();await chiefPage.goto(origin+'/comissoes.html?as=chief');
+  try{await chiefPage.frameLocator('#reportFrame').locator('#total').filter({hasText:'30,00'}).waitFor({timeout:8000});}catch(error){const frame=chiefPage.frames().find(f=>f!==chiefPage.mainFrame());console.error(JSON.stringify({errors,status:await chiefPage.locator('#status').textContent(),frame:await chiefPage.locator('#reportFrame').evaluate(el=>({hidden:el.hidden,width:el.clientWidth,height:el.clientHeight})),child:frame?await frame.evaluate(()=>({shell:document.getElementById('interactive-shell')?.getAttribute('style'),ready:document.readyState,exports:typeof CommissionExports})):null}));throw error;}
+  assert.equal(await chiefPage.locator('#reportScope').inputValue(),'team:100000010');assert.equal(await chiefPage.locator('#admin').isVisible(),false);
   const {unzipSync,strFromU8}=require('fflate'),chiefDownload=chiefPage.waitForEvent('download');await chiefPage.frameLocator('#reportFrame').locator('#exportTeam').click();
   const chiefFiles=unzipSync(fs.readFileSync(await(await chiefDownload).path()));assert.equal(Object.keys(chiefFiles).length,3);assert.ok(Object.keys(chiefFiles).some(name=>name.startsWith('CE/')));
   assert.equal(Object.values(chiefFiles).some(bytes=>strFromU8(bytes).includes('p100000099')),false,'CE export never fetches other teams or personal coordination payments');await chiefPage.close();
   const publicPage=await context.newPage();await publicPage.goto(origin+'/commission-report.html');await publicPage.getByText('Sem dados de relatório.',{exact:true}).waitFor();assert.equal(await publicPage.locator('#report-data').textContent(),'{}');await publicPage.close();
   const admin=await context.newPage();await admin.goto(origin+'/comissoes.html?as=admin');await admin.bringToFront();const adminReport=admin.frameLocator('#reportFrame');await adminReport.locator('#total').waitFor({state:'attached'});
   await adminReport.locator('#total').filter({hasText:'30,00'}).waitFor({timeout:8000});
+  await admin.locator('[data-report-group="coordination"]').click();await adminReport.locator('#total').filter({hasText:'90,00'}).waitFor();assert.equal(await admin.locator('#reportScope').inputValue(),'person:100000097');assert.match(await adminReport.locator('#annualTotal').innerText(),/90,00/);
+  await admin.locator('[data-report-group="partners"]').click();await adminReport.locator('#total').filter({hasText:'70,00'}).waitFor();assert.equal(await admin.locator('#reportScope').inputValue(),'person:100000096');assert.match(await adminReport.locator('#annualTotal').innerText(),/70,00/);
+  await admin.locator('[data-report-group="all"]').click();await adminReport.locator('#total').filter({hasText:'30,00'}).waitFor();
   for(let i=0;i<2;i++){await admin.locator('#reportScope').selectOption('person:100000001');await adminReport.locator('#total').filter({hasText:'20,00'}).waitFor({timeout:8000});await admin.locator('#reportScope').selectOption('team:100000010');await adminReport.locator('#total').filter({hasText:'30,00'}).waitFor({timeout:8000});}
   await adminReport.locator('#person').selectOption('p100000001');const ownDownload=admin.waitForEvent('download');await adminReport.getByRole('button',{name:'Exportar pessoa selecionada · HTML',exact:true}).click();const ownHtml=fs.readFileSync(await(await ownDownload).path(),'utf8');assert.equal(ownHtml.includes('p100000010'),false,'team export cannot contain another person, including cached annual data');
+  await adminReport.locator('#mailCancel').click();
   await testCommissionExports(admin,adminReport,context,screenshots);
   await admin.locator('#reportScope').selectOption('person:100000099');await adminReport.locator('#total').filter({hasText:'850,00'}).waitFor();
   assert.match(await adminReport.locator('#cbRetention').innerText(),/-150,00/);assert.match(await adminReport.locator('#paymentRetention').innerText(),/-850,00/);assert.match(await adminReport.locator('#paymentFinal').innerText(),/0,00/);

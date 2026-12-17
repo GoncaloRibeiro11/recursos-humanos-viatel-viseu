@@ -2,12 +2,12 @@
  'use strict';
  const $=id=>document.getElementById(id),H=JSON.parse($('report-data').textContent),pristine=document.documentElement.cloneNode(true);
  if(!H.years||!Object.keys(H.years).length){$('readable-fallback').hidden=false;$('readable-fallback').textContent='Sem dados de relatório.';return;}
- document.querySelector('.scope').after(document.querySelector('.kpis'));
+ document.querySelector('.scope').after(document.querySelector('.annual-summary'),document.querySelector('.kpis'));
  const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const money=v=>Number.isFinite(v)?new Intl.NumberFormat('pt-PT',{style:'currency',currency:'EUR'}).format(Math.abs(v)<1e-8?0:v):'—';
  const sum=(xs,f)=>xs.reduce((s,x)=>s+f(x),0),norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
  const monthNames=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
- let activeYear=H.latestYear,Y=H.years[activeYear],period=Y.latest,D,selected=H.personId||'all',filtered=[],chartMetric='afterCB',exportBusy=false;
+ let activeYear=H.latestYear,Y=H.years[activeYear],period=Y.latest,D,selected=H.personId||'all',filtered=[],chartMetric='afterCB',exportBusy=false,pendingMail=null;
  function options(el,values,all){el.innerHTML=(all?'<option value="all">'+e(all)+'</option>':'')+values.map(([id,label])=>'<option value="'+e(id)+'">'+e(label)+'</option>').join('');}
  function initYear(){
   Y=H.years[activeYear];Y.annual=CommissionModel.annualData(Y,activeYear);period=H.initialYear===activeYear&&(H.initialPeriod==='all'||Object.hasOwn(Y.months,H.initialPeriod))?H.initialPeriod:Y.latest;
@@ -44,6 +44,8 @@
   D=period==='all'?Y.annual:Y.months[period];const ps=people(),rs=rows(),one=ps.length===1,metrics=CommissionModel.aggregatePayments(ps);
   $('heading').textContent=one?ps[0].name:H.displayName;$('subtitle').textContent=D.period+' · '+H.displayName;$('audience').textContent=H.personId?'HISTÓRICO PESSOAL':'HISTÓRICO DE COMISSÕES';$('periodLabel').textContent=D.period;
   $('total').textContent=money(metrics?.afterCB);$('totalHint').textContent=ps.length?'Antes da CB: '+money(metrics?.beforeCB):'Sem registo neste mês';
+  const annual=CommissionModel.annualPayments(H,activeYear,selected);$('annualTitle').textContent='Acumulado '+activeYear;
+  for(const [id,key] of [['annualTotal','afterCB'],['annualCB','cbRetention'],['annualRetention','paymentRetention'],['annualFinal','final']]){$(id).textContent=money(annual?.[key]);$(id).classList.toggle('neg',annual?.[key]<0);}
   for(const [id,key] of [['cbRetention','cbRetention'],['paymentRetention','paymentRetention'],['paymentFinal','final']]){$(id).textContent=money(metrics?.[key]);$(id).classList.toggle('neg',metrics?.[key]<0);}
   const partial=sum(Object.values(Y.months).filter(m=>m.partial),m=>sum(m.people.filter(p=>selected==='all'||p.id===selected),p=>p.total));
   $('missingKpi').classList.toggle('hidden',period!=='all'||!Object.values(Y.months).some(m=>m.partial&&m.people.some(p=>selected==='all'||p.id===selected)));$('missingTotal').textContent=money(partial);$('missingKpi').querySelector('small').textContent='Pagamento final sem detalhe disponível';
@@ -83,6 +85,33 @@
   $('exportTeam').disabled=exportBusy||!D.people.length;
   $('exportTeam').title=H.displayName+' · '+D.period;
  }
+ function closeMail(){const dialog=$('mailDialog');if(typeof dialog.close==='function')dialog.close();dialog.hidden=true;dialog.removeAttribute('open');pendingMail=null;$('mailForm').reset();}
+ function offerEmail(attachment,id,name){
+  if(!$('prepareEmail').checked)return;
+  pendingMail={attachment,id,name};$('mailForm').reset();$('mailSubject').value=CommissionExports.emailSubject(name);
+  $('mailBody').value='Olá '+name+',\n\nSegue em anexo o mapa de pagamentos: '+D.period+'.\n\nCumprimentos.';
+  $('mailAttachment').textContent='Anexo: '+attachment.name;$('mailStatus').textContent='Rascunho local. Nenhum email será enviado pelo site.';
+  const dialog=$('mailDialog');dialog.hidden=false;if(typeof dialog.showModal==='function')dialog.showModal();else{dialog.setAttribute('open','');dialog.classList.add('fallback');}
+  $('mailRemember').closest('label').hidden=!H.portalOrigin;
+  if(parent!==window&&H.portalOrigin)parent.postMessage({type:'commission-mail-load',id},H.portalOrigin);$('mailTo').focus();
+ }
+ window.addEventListener('message',event=>{
+  const msg=event.data;if(event.source!==parent||event.origin!==H.portalOrigin||!pendingMail||msg?.type!=='commission-mail-settings'||msg.id!==pendingMail.id)return;
+  if(!$('mailFrom').value)$('mailFrom').value=typeof msg.from==='string'?msg.from:'';
+  if(!$('mailTo').value)$('mailTo').value=typeof msg.to==='string'?msg.to:'';
+ });
+ $('mailCancel').onclick=closeMail;$('mailDialog').addEventListener('cancel',()=>{pendingMail=null;$('mailDialog').hidden=true;});
+ $('mailForm').onsubmit=event=>event.preventDefault();
+ $('mailForm').onkeydown=event=>{if(event.key==='Enter'&&event.target.tagName!=='TEXTAREA'&&event.target.tagName!=='BUTTON'){event.preventDefault();$('mailDownload').click();}};
+ $('mailDownload').onclick=()=>{
+  if(!pendingMail||!$('mailForm').reportValidity())return;
+  try{
+   const from=$('mailFrom').value.trim(),to=$('mailTo').value.trim(),draft=CommissionExports.emailDraft({from,to,subject:$('mailSubject').value,body:$('mailBody').value,attachment:pendingMail.attachment});
+   download(draft,'message/rfc822','Mapa_de_Pagamentos_'+CommissionModel.fileStem(pendingMail.name)+'.eml');
+   if($('mailRemember').checked&&parent!==window&&H.portalOrigin)parent.postMessage({type:'commission-mail-save',id:pendingMail.id,from,to},H.portalOrigin);
+   closeMail();$('exportStatus').textContent='Email (.eml) preparado com o mapa em anexo. Nenhum email foi enviado.';
+  }catch(error){$('mailStatus').textContent=error.message;}
+ };
  options($('year'),Object.keys(H.years).sort().reverse().map(k=>[k,k]));$('year').value=activeYear;$('team').closest('.field').hidden=true;$('recipientLink').hidden=true;
  $('year').onchange=()=>{activeYear=$('year').value;initYear();};$('period').onchange=()=>{period=$('period').value;render();};$('person').onchange=()=>{selected=$('person').value;render();};
  $('timeline').onclick=ev=>{const b=ev.target.closest('[data-month]');if(b&&!b.disabled){period=b.dataset.month;$('period').value=period;render();}};
@@ -98,8 +127,10 @@
   if(exportBusy||selected==='all')return;
   try{
    const history=CommissionModel.exportHistory(H,activeYear,period,selected),label=CommissionModel.exportPeriodLabel(activeYear,period);
-   download(exportDocument(history),'text/html;charset=utf-8','Comissoes_'+CommissionModel.fileStem(history.displayName)+'_'+label+'.html');
+   const attachment={data:exportDocument(history),type:'text/html',name:'Comissoes_'+CommissionModel.fileStem(history.displayName)+'_'+label+'.html'};
+   download(attachment.data,attachment.type+';charset=utf-8',attachment.name);
    $('exportStatus').textContent='Exportado: '+history.displayName+' · '+D.period;
+   offerEmail(attachment,selected,history.displayName);
   }catch(error){$('exportStatus').textContent=error.message;}
  };
  $('exportTeam').onclick=async()=>{
@@ -108,8 +139,9 @@
   try{
    await new Promise(resolve=>setTimeout(resolve,0));
    const pack=CommissionModel.teamExport(H,year,month);
-   download(CommissionExports.archive(pack.reports,exportDocument),'application/zip',pack.name);
+   const attachment={data:CommissionExports.archive(pack.reports,exportDocument),type:'application/zip',name:pack.name};download(attachment.data,attachment.type,attachment.name);
    $('exportStatus').textContent='Equipa exportada: resumo e '+pack.people+' ficheiros individuais.'+(pack.hasChief?'':' Sem pagamento próprio do CE neste período.');
+   offerEmail(attachment,H.teamId,Y.annual.people.find(p=>p.id===H.teamId)?.name||H.displayName.replace(/^Equipa /,''));
   }catch(error){$('exportStatus').textContent='Não foi possível exportar: '+error.message;}
   finally{exportBusy=false;exportControls();}
  };

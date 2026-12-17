@@ -23,10 +23,15 @@
   return data;
  }
  const detailFields=['records','productionVdd','productionChe','adjustments','checks'];
+ const reportGroups={team:'Equipas',coordination:'Coordenação',partners:'Gestão de Parceiros',person:'Históricos pessoais'};
+ function roleGroup(role){
+  const value=String(role||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/_/g,' ');
+  return /coordenad|coordenacao/.test(value)?'coordination':/gestor[a]? (?:de )?parceir/.test(value)?'partners':'person';
+ }
  function reportOptions(rows){
   const people=new Map(),teams=new Set();
-  for(const row of rows){if(!people.has(row.owner_nif))people.set(row.owner_nif,row.source_name);if(row.chief_nif)teams.add(row.chief_nif);}
-  return [...[...teams].map(key=>({id:'team:'+key,kind:'team',key,label:'Equipa '+(people.get(key)||key)})),...[...people].map(([key,label])=>({id:'person:'+key,kind:'person',key,label}))].sort((a,b)=>a.kind.localeCompare(b.kind)||a.label.localeCompare(b.label,'pt'));
+  for(const row of [...rows].sort((a,b)=>b.period.localeCompare(a.period))){if(!people.has(row.owner_nif))people.set(row.owner_nif,{name:row.source_name,group:roleGroup(row.role||row.payload?.people?.[0]?.role)});if(row.chief_nif)teams.add(row.chief_nif);}
+  return [...[...teams].map(key=>({id:'team:'+key,kind:'team',group:'team',key,label:'Equipa '+(people.get(key)?.name||key)})),...[...people].map(([key,p])=>({id:'person:'+key,kind:'person',group:p.group,key,label:p.name}))].sort((a,b)=>Object.keys(reportGroups).indexOf(a.group)-Object.keys(reportGroups).indexOf(b.group)||a.label.localeCompare(b.label,'pt'));
  }
  function buildHistory(rows,view){
   if(!view||!['team','person'].includes(view.kind))throw Error('Relatório inválido.');
@@ -71,6 +76,16 @@
   const metrics=people.map(paymentMetrics);if(metrics.some(m=>!m))return null;
   return Object.fromEntries(['afterCB','cbRetention','paymentRetention','final','beforeCB'].map(key=>[key,metrics.reduce((s,m)=>s+m[key],0)]));
  }
+ function annualSummary(history,year){
+  if(history.annualSummary?.year===String(year))return structuredClone(history.annualSummary);
+  const data=history.years?.[year];if(!data)return null;
+  return {year:String(year),people:annualData(data,year).people.map(p=>({id:p.id,metrics:paymentMetrics(p)}))};
+ }
+ function annualPayments(history,year,id='all'){
+  const rows=annualSummary(history,year)?.people.filter(p=>id==='all'||p.id===id)||[];
+  if(!rows.length||rows.some(p=>!p.metrics))return null;
+  return Object.fromEntries(['afterCB','cbRetention','paymentRetention','final','beforeCB'].map(key=>[key,rows.reduce((sum,p)=>sum+p.metrics[key],0)]));
+ }
  function personalHistory(history,id){
   const years={};let name='';
   for(const [year,data] of Object.entries(history.years)){
@@ -82,14 +97,15 @@
    if(Object.keys(months).length)years[year]={teamName:data.teamName,months,latest:String(Math.max(...Object.keys(months).map(Number)))};
   }
   if(!name)throw Error('Seleciona uma pessoa para exportar.');
-  return {...history,displayName:name,personId:id,teamId:null,years,latestYear:Object.keys(years).sort().at(-1)};
+  const summary=history.annualSummary?{...history.annualSummary,people:history.annualSummary.people.filter(p=>p.id===id)}:undefined;
+  return {...history,displayName:name,personId:id,teamId:null,portalOrigin:null,years,latestYear:Object.keys(years).sort().at(-1),...(summary?{annualSummary:structuredClone(summary)}:{})};
  }
  function exportHistory(history,year,period,personId=null){
   const source=history.years?.[year];
   if(!source || (period!=='all'&&!Object.hasOwn(source.months,period)))throw Error('Seleciona um período com pagamentos.');
   const months=Object.fromEntries(Object.entries(source.months).filter(([key])=>period==='all'||key===period).map(([key,month])=>[key,structuredClone(month)]));
   if(!Object.keys(months).length)throw Error('Sem pagamentos no período selecionado.');
-  const result={...history,latestYear:String(year),initialYear:String(year),initialPeriod:period,years:{[year]:{teamName:source.teamName,months,latest:String(Math.max(...Object.keys(months).map(Number)))}}};
+  const result={...history,portalOrigin:null,latestYear:String(year),initialYear:String(year),initialPeriod:period,annualSummary:annualSummary(history,year),years:{[year]:{teamName:source.teamName,months,latest:String(Math.max(...Object.keys(months).map(Number)))}}};
   return personId?personalHistory(result,personId):result;
  }
  function fileStem(value){return String(value??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,100)||'Pessoa';}
@@ -104,6 +120,6 @@
   ordered.forEach((p,index)=>reports.push({path:(p.id===history.teamId?'CE/':'Vendedores/')+String(index+1).padStart(2,'0')+'_Comissoes_'+fileStem(p.name)+'_'+label+'.html',history:personalHistory(scoped,p.id)}));
   return {name:'Comissoes_'+fileStem(history.displayName)+'_'+label+'.zip',reports,people:ordered.length,hasChief:people.has(history.teamId)};
  }
- root.CommissionModel={validateImport,reportOptions,buildHistory,annualData,vpTotal,personalHistory,paymentMetrics,aggregatePayments,exportHistory,teamExport,fileStem,exportPeriodLabel};
+ root.CommissionModel={validateImport,reportOptions,reportGroups,roleGroup,buildHistory,annualData,annualSummary,annualPayments,vpTotal,personalHistory,paymentMetrics,aggregatePayments,exportHistory,teamExport,fileStem,exportPeriodLabel};
  if(typeof module!=='undefined')module.exports=root.CommissionModel;
 })(typeof window!=='undefined'?window:globalThis);
